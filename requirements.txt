@@ -1,5 +1,4 @@
+
 discord.py
-anthropic
-python-dotenv
-anthropic
+google-genai
 python-dotenv
