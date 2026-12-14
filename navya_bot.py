@@ -25,18 +25,18 @@ from collections import defaultdict, deque
 
 import discord
 from discord import app_commands
-from anthropic import AsyncAnthropic
+from google import genai
 from dotenv import load_dotenv
 
 load_dotenv()
 
 DISCORD_TOKEN = os.environ["DISCORD_TOKEN"]
-MODEL = os.getenv("NAVYA_MODEL", "claude-sonnet-5-5")
+MODEL = os.getenv("NAVYA_MODEL", "gemini-3.5-flash-lite")
 FREE_CHANNEL_ID = int(os.getenv("NAVYA_CHANNEL_ID", "0"))  # 0 = disabled
 HISTORY_LIMIT = 14        # recent messages kept per channel
 MAX_FACTS_PER_USER = 40   # long-term memories kept per user
 
-client_ai = AsyncAnthropic()  # reads ANTHROPIC_API_KEY
+client_ai = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
 # --------------------------------------------------------------------------
 # Personality
@@ -202,33 +202,51 @@ def should_reply(message: discord.Message) -> bool:
     return False
 
 
+
 async def generate_reply(message: discord.Message, user_text: str) -> str:
     channel_history = history[message.channel.id]
-    channel_history.append(
-        {"role": "user", "content": f"{message.author.display_name}: {user_text}"}
-    )
 
-    # API needs the conversation to start with a user turn
+    channel_history.append({
+        "role": "user",
+        "content": f"{message.author.display_name}: {user_text}"
+    })
+
     msgs = list(channel_history)
+
     while msgs and msgs[0]["role"] != "user":
         msgs.pop(0)
 
-    response = await client_ai.messages.create(
-        model=MODEL,
-        max_tokens=700,
-        temperature=1.0,
-        system=build_system_prompt(message.author),
-        messages=msgs,
-    )
-    raw = "".join(b.text for b in response.content if b.type == "text")
+    contents = [
+        {
+            "role": "user" if m["role"] == "user" else "model",
+            "parts": [{"text": m["content"]}]
+        }
+        for m in msgs
+    ]
 
-    # Save memories Navya chose to keep, then hide the tags from the user
+    response = await client_ai.aio.models.generate_content(
+        model=MODEL,
+        contents=contents,
+        config={
+            "system_instruction": build_system_prompt(message.author),
+            "max_output_tokens": 700,
+            "temperature": 1.0
+        }
+    )
+
+    raw = response.text or ""
+
     for fact in REMEMBER_RE.findall(raw):
         add_fact(message.author.id, fact)
+
     clean = REMEMBER_RE.sub("", raw).strip()
 
-    channel_history.append({"role": "assistant", "content": clean})
-    return clean or "Hehe, my brain went blank for a second 😅 say that again?"
+    channel_history.append({
+        "role": "assistant",
+        "content": clean
+    })
+
+    return clean or "Say that again? 😅"
 
 
 # --------------------------------------------------------------------------
